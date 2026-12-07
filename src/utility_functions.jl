@@ -24,7 +24,7 @@ end
         α::E;
         # KEYWORD ARGUMENTS
         workspace::HermitianEigenWs{T,Matrix{T},R} = HermitianEigenWs(H),
-        tol::R = 1e-6
+        tol::Real = 1e-10
     ) where {T<:Number, E<:Number, R<:AbstractFloat}
 
 Given a Hermitian matrix `H`, calculate the matrix exponential ``e^{\alpha H}.``
@@ -39,11 +39,11 @@ function exp!(
     α::E;
     # KEYWORD ARGUMENTS
     workspace::HermitianEigenWs{T,Matrix{T},R} = HermitianEigenWs(H),
-    tol::R = 1e-6
+    tol::Real = 1e-10
 ) where {T<:Number, E<:Number, R<:AbstractFloat}
     
     # diagonalize the matrix such that H = U⋅ϵ⋅Uᵀ
-    LAPACK.syevr!(workspace, 'V', 'A', 'U', H, 0.0, 0.0, 0, 0, tol)
+    LAPACK.syevr!(workspace, 'V', 'A', 'U', H, zero(R), zero(R), 0, 0, R(tol))
     U  = workspace.Z
     ϵ  = workspace.w
     Uᵀ = adjoint(U)
@@ -64,7 +64,7 @@ end
         H::AbstractMatrix{T}, α::E;
         # KEYWORD ARGUMENTS
         workspace::HermitianEigenWs{T,Matrix{T},R} = HermitianEigenWs(H),
-        tol::R = 1e-6
+        tol::Real = 1e-6
     ) where {T<:Number, E<:Number, R<:AbstractFloat}
 
 Given a Hermitian matrix `H`, calculate the matrix exponential ``e^{+\alpha H}``
@@ -80,11 +80,11 @@ function exp!(
     H::AbstractMatrix{T}, α::E;
     # KEYWORD ARGUMENTS
     workspace::HermitianEigenWs{T,Matrix{T},R} = HermitianEigenWs(H),
-    tol::R = 1e-6
+    tol::Real = 1e-6
 ) where {T<:Number, E<:Number, R<:AbstractFloat}
     
     # diagonalize the matrix such that H = U⋅ϵ⋅Uᵀ
-    LAPACK.syevr!(workspace, 'V', 'A', 'U', H, 0.0, 0.0, 0, 0, tol)
+    LAPACK.syevr!(workspace, 'V', 'A', 'U', H, zero(R), zero(R), 0, 0, R(tol))
     U  = workspace.Z
     ϵ  = workspace.w
     Uᵀ = adjoint(U)
@@ -106,24 +106,29 @@ end
     build_hopping_matrix!(
         K::AbstractMatrix{T},
         neighbor_table::Matrix{Int},
-        t::AbstractVector{T}
-    ) where {T<:Continuous}
+        t::AbstractVector{T},
+        reset::Bool = true
+    ) where {T<:AbstractField}
 
 Construct a hopping matrix `K` using `neighbor_table` along with the corresponding hopping amplitudes `t`.
 Each column of `neighbor_table` stores a pair of neighboring orbitals in the lattice, such that `size(neighbor_table,1) = 2`.
+If `reset = true`, then `K` is zeroed before new hoppings are added.
 """
 function build_hopping_matrix!(
     K::AbstractMatrix{T},
     neighbor_table::Matrix{Int},
-    t::AbstractVector{T}
-) where {T<:Continuous}
+    t::AbstractVector{T},
+    reset::Bool = true
+) where {T<:AbstractField}
 
-    fill!(K, 0)
+    if reset
+        fill!(K, 0)
+    end
     @fastmath @inbounds for n in axes(neighbor_table,2)
         i = neighbor_table[1,n]
         j = neighbor_table[2,n]
-        K[j,i] = -t[n]
-        K[i,j] = conj(-t[n])
+        K[j,i] += -t[n]
+        K[i,j] += conj(-t[n])
     end
 
     return nothing

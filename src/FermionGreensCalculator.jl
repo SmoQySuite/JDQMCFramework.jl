@@ -1,5 +1,5 @@
 @doc raw"""
-    FermionGreensCalculator{T<:Continuous, E<:AbstractFloat}
+    FermionGreensCalculator{T<:AbstractField, E<:AbstractFloat}
 
 A type to facilitate calculating the single-particle fermion Green's function matrix.
 
@@ -13,12 +13,12 @@ A type to facilitate calculating the single-particle fermion Green's function ma
 - `β::E`: The inverse temperature ``\beta=1/T,`` where ``T`` is temperature.
 - `Δτ::E`: Discretization in imaginary time.
 - `Lτ::Int`: Length of imaginary time axis, ``L_\tau = \beta / \Delta\tau.``
-- `B_bar::Vector{Matrix{T}}`: A multidimensional array where the matrix `B_bar[:,:,n]` represents ``\bar{B}_n.``
-- `F::Vector{LDR{T,E}}`: A vector of ``N_s`` LDR factorizations to represent the matrices ``B(0,\tau)`` and ``B(\tau,\beta)``.
+- `B_bar::Vector{Matrix{T}}`: A vector of matrices where the matrix `B_bar[n]` represents ``\bar{B}_n.``
+- `F::Vector{LDR{T,E}}`: A vector of ``N_s`` LDR factorizations to represent the matrices ``B(\tau,0)`` and ``B(\beta,\tau)``.
 - `G′::Matrix{T}`: Matrix used for calculating the error corrected by numerical stabilization of the equal time Green's function.
 - `ldr_ws::LDRWorkspace{T}`: Workspace for performing LDR factorization while avoiding dynamic memory allocations.
 """
-mutable struct FermionGreensCalculator{T<:Continuous, E<:AbstractFloat}
+mutable struct FermionGreensCalculator{T<:AbstractField, E<:AbstractFloat}
 
     forward::Bool
     l::Int
@@ -64,7 +64,7 @@ function FermionGreensCalculator(
     H = (T<:Complex || E<:Complex) ? Complex{R} : R
 
     # calculate the number of numerical stabilization intervals
-    N_stab = ceil(Int, Lτ/n_stab)
+    N_stab = cld(Lτ, n_stab)
 
     # allocate array to represent partial products of B matrices,
     # setting each equal to the identity matrix
@@ -125,11 +125,27 @@ end
     eltype(fgc::FermionGreensCalculator{T,E}) where {T,E}
 
 Return matrix element type `T` associated with an instance of [`FermionGreensCalculator`](@ref).
+
+Note that this is *not* the type of the values produced when iterating over `fgc`, which are
+`Int` imaginary time slice indices. For this reason `Base.IteratorEltype` is declared as
+`Base.EltypeUnknown()` for [`FermionGreensCalculator`](@ref), so that generic iteration code
+such as `collect` does not rely on `eltype`.
 """
 function eltype(fgc::FermionGreensCalculator{T,E}) where {T,E}
 
     return T
 end
+
+# eltype(fgc) returns the matrix element type, not the type of the values produced by iteration
+Base.IteratorEltype(::Type{<:FermionGreensCalculator}) = Base.EltypeUnknown()
+
+@doc raw"""
+    length(fgc::FermionGreensCalculator)
+
+Return the number of imaginary time slices ``L_\tau`` visited in a single loop over `fgc`,
+which corresponds to one sweep through imaginary time.
+"""
+length(fgc::FermionGreensCalculator) = fgc.Lτ
 
 
 @doc raw"""
@@ -178,7 +194,7 @@ function resize!(
     if fgc.n_stab != n_stab
 
         # calculate the new number of stabilization intervals
-        N_stab = ceil(Int, Lτ/n_stab)
+        N_stab = cld(Lτ, n_stab)
 
         # calculate the change in stabilization intervals
         ΔN_stab = N_stab - fgc.N_stab
@@ -253,18 +269,25 @@ Iterate over imaginary time slices, alternating between iterating in the forward
 and in the reverse direction from ``l=L_\tau`` to ``l=1``. The `iter.forward` boolean field in the
 [`FermionGreensCalculator`](@ref) type determines whether the imaginary time slices are iterated over in forward
 or reverse order. The `iter.forward` field is updated as needed automatically and *should not* be adjusted manually.
+
+A loop over `iter` must always run to completion. Leaving it early, for example with `break`, leaves `iter`
+partway through a sweep, and the next loop over `iter` throws an `ArgumentError`. This is because the
+Green's function and the stored matrix factorizations then correspond to the time slice where the loop
+stopped, so neither resuming nor restarting the sweep would give correct results.
 """
 function iterate(iter::FermionGreensCalculator)::Tuple{Int,Bool}
 
-    state = iter.forward
-    # set initial time slice l
-    if state # iterating from l=1 ==> l=Lτ
-        item = 1
-    else # iterating from l=Lτ ==> l=1
-        item = iter.Lτ
+    (; l, Lτ, forward) = iter
+    # a sweep must start at l=1 if iterating forward, or l=Lτ if iterating in reverse
+    l_start = forward ? 1 : Lτ
+    if l != l_start
+        throw(ArgumentError(
+            "FermionGreensCalculator is partway through a $(forward ? "forward" : "reverse") sweep " *
+            "(l = $l, expected l = $l_start), most likely because a previous loop over it exited early."
+        ))
     end
 
-    return (item, state)
+    return (l, forward)
 end
 
 function iterate(iter::FermionGreensCalculator, state::Bool)::Union{Tuple{Int,Bool},Nothing}
@@ -290,8 +313,6 @@ function iterate(iter::FermionGreensCalculator, state::Bool)::Union{Tuple{Int,Bo
             return (iter.l, iter.forward)
         end
     end
-
-    return next
 end
 
 function iterate(iter::FermionGreensCalculator, state::FermionGreensCalculator)::Union{Tuple{Int,Bool},Nothing}
@@ -315,11 +336,11 @@ end
     ) where {P<:AbstractPropagator}
 
 If current imaginary time slice `fgc.l` corresponds to the boundary of a stabilization interval,
-calculate a LDR factorization to represent ``B(0, \tau)`` or ``B(\tau-\Delta\tau, \beta)``
+calculate a LDR factorization to represent ``B(\tau, 0)`` or ``B(\beta, \tau-\Delta\tau)``
 if iterating over imaginary time in the forward (`fgc.forward = true`)
 or reverse (`fgc.forward = false`) directions respectively.
 This method should be called *after* all changes to the current time slice propagator matrix
-``B_l`` have been made
+``B_l`` have been made.
 This method will also recompute ``\bar{B}_n`` as needed.
 """
 function update_factorizations!(
@@ -363,8 +384,8 @@ function update_factorizations!(
 
     # if iterating from l=1 => l=Lτ
     if forward
-        # if at boundary of first stabilization interval (l=n_stab)
-        if l′==n_stab && n==1
+        # if at boundary of first stabilization interval (l=n_stab, or l=Lτ if n_stab > Lτ)
+        if (l′==n_stab || l==Lτ) && n==1
             # calculate LDR factorization of B(τ=nₛ⋅Δτ,0) = B̄[1]
             B̄₁ = B_bar[1]
             B_τ0 = F[1]::LDR{T,E}
@@ -426,7 +447,7 @@ function update_B̄!(
             # update B_bar[n]
             calculate_B̄!(fgc, B, n)
         end
-    # if iterating over imaginary time in the reviews direction l=Lτ ==> l=1
+    # if iterating over imaginary time in the reverse direction l=Lτ ==> l=1
     else
         # if at boundary of stabilization interval
         if l′ == 1
@@ -478,7 +499,7 @@ end
     )::Tuple{Int,Int}
 
 Given the current imaginary time slice `fgc.l`, return the corresponding
-stabilization interval `n = ceil(Int, fgc.l/fgc.n_stab)`, and the relative location
+stabilization interval `n = cld(fgc.l, fgc.n_stab)`, and the relative location
 within that stabilization interval `l′ = mod1(fgc.l, fgc.n_stab)`, such that `l′∈[1,n_stab]`. 
 """
 function stabilization_interval(
@@ -486,7 +507,7 @@ function stabilization_interval(
 )::Tuple{Int,Int}
 
     # calculate stabilization interval
-    n = ceil(Int, fgc.l/fgc.n_stab)
+    n = cld(fgc.l, fgc.n_stab)
     # location in stabilization interval l′∈[1,n_stab]
     l′ = mod1(fgc.l, fgc.n_stab)
 

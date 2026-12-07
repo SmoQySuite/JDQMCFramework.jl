@@ -2,26 +2,33 @@
 
 ## Propagator Types
 
-- [`JDQMCFramework.Continuous`](@ref)
+- [`JDQMCFramework.AbstractField`](@ref)
 - [`AbstractPropagator`](@ref)
 - [`AbstractExactPropagator`](@ref)
 - [`AbstractChkbrdPropagator`](@ref)
-- [`SymExactPropagator`](@ref)
+- [`AbstractMixedPropagator`](@ref)
+- [`SymPropagator`](@ref)
+- [`AsymPropagator`](@ref)
 - [`AsymExactPropagator`](@ref)
 - [`SymChkbrdPropagator`](@ref)
 - [`AsymChkbrdPropagator`](@ref)
-- [`SymPropagators`](@ref)
+- [`SymMixedPropagator`](@ref)
+- [`AsymMixedPropagator`](@ref)
 
 ```@docs
-JDQMCFramework.Continuous
+JDQMCFramework.AbstractField
 AbstractPropagator
 AbstractExactPropagator
 AbstractChkbrdPropagator
+AbstractMixedPropagator
+SymPropagator
+AsymPropagator
 SymExactPropagator
 AsymExactPropagator
 SymChkbrdPropagator
 AsymChkbrdPropagator
-SymPropagators
+SymMixedPropagator
+AsymMixedPropagator
 ```
 
 ## FermionGreensCalculator Type
@@ -64,6 +71,7 @@ partially_wrap_greens_forward!
 
 - [`iterate`](@ref)
 - [`eltype`](@ref)
+- [`length`](@ref)
 - [`resize!`](@ref)
 - [`size`](@ref)
 - [`copyto!`](@ref)
@@ -77,6 +85,7 @@ partially_wrap_greens_forward!
 ```@docs
 Base.iterate
 Base.eltype
+Base.length
 Base.resize!
 Base.size
 Base.copyto!
