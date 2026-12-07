@@ -80,7 +80,7 @@ println("Number of measurements, N_measurements = ", N_measurements)
 N_sweeps = 1
 println("Number of local update sweeps separating measurements, n_sweeps = ", N_sweeps)
 
-# Number of bins used to performing a binning analysis when calculating final error bars
+# Number of bins used to perform a binning analysis when calculating final error bars
 # for measured observables.
 N_bins = 50
 println("Number of measurement bins, N_bins = ", N_bins)
@@ -154,13 +154,13 @@ bond_ny = lu.Bond(
 # Define Δτ′=Δτ/2 if symmetric = true, otherwise Δτ′=Δτ
 Δτ′ = symmetric ? Δτ/2 : Δτ
 
-# If the matrix exp(Δτ′⋅K) is represented by the checkerboard approximation.
+# If the matrix exp(-Δτ′⋅K) is represented by the checkerboard approximation.
 if checkerboard
 
     # Construct the checkerboard approximation to the matrix exp(-Δτ′⋅K).
     expnΔτ′K = cb.CheckerboardMatrix(neighbor_table, fill(t, N_bonds), Δτ′)
 
-# If the matrix exp(Δτ′⋅K) is NOT represented by the checkerboard approximation.
+# If the matrix exp(-Δτ′⋅K) is NOT represented by the checkerboard approximation.
 else
 
     # Construct the electron kinetic energy matrix.
@@ -171,15 +171,15 @@ else
         K[j,i] = -conj(t)
     end
 
-    # Calculate the exponentiated kinetic energy matrix, exp(-Δτ⋅K).
+    # Calculate the exponentiated kinetic energy matrix, exp(-Δτ′⋅K).
     # Note that behind the scenes Julia is diagonalizing the matrix K in order to exponentiate it.
     expnΔτ′K = exp(-Δτ′*K)
 
-    # Calculate the inverse of the exponentiated kinetic energy matrix, exp(+Δτ⋅K).
+    # Calculate the inverse of the exponentiated kinetic energy matrix, exp(+Δτ′⋅K).
     exppΔτ′K = exp(+Δτ′*K)
 end;
 
-# Define constant associated Ising Hubbard-Stratonovich (HS) transformation.
+# Define constant associated with the Ising Hubbard-Stratonovich (HS) transformation.
 α = acosh(exp(Δτ*U/2))
 
 # Initialize a random Ising HS configuration.
@@ -324,7 +324,6 @@ function local_update!(
     N = size(Gup,1)
 
     # Allocate temporary arrays that will be used to avoid dynamic memory allocation.
-    A = zeros(T, N, N)
     u = zeros(T, N)
     v = zeros(T, N)
 
@@ -340,21 +339,19 @@ function local_update!(
 
         # Propagate equal-time Green's function matrix to current imaginary time
         # G(τ±Δτ,τ±Δτ) ==> G(τ,τ) depending on whether iterating over imaginary
-        # time in the forward or reverse direction
-        jdqmcf.propagate_equaltime_greens!(Gup, fermion_greens_calc_up, Bup)
-        jdqmcf.propagate_equaltime_greens!(Gdn, fermion_greens_calc_dn, Bdn)
-
-        # If using symmetric propagator definition (symmetric = true), then apply
-        # the transformation G ==> G̃ = exp{+Δτ⋅K/2}⋅G⋅exp{-Δτ⋅K/2}.
-        # If asymmetric propagator definition is used (symmetric = false),
-        # then this does nothing.
-        jdqmcf.partially_wrap_greens_reverse!(Gup, Bup[l], A)
-        jdqmcf.partially_wrap_greens_reverse!(Gdn, Bdn[l], A)
+        # time in the forward or reverse direction.
+        # Setting partially_wrapped = true means that if the symmetric propagator definition is used
+        # (symmetric = true), then the partially wrapped Green's function matrix
+        # G̃ = exp{+Δτ⋅K/2}⋅G⋅exp{-Δτ⋅K/2} is computed instead, which is the matrix
+        # the local updates act on. If the asymmetric propagator definition is used
+        # (symmetric = false), then G̃ = G.
+        jdqmcf.propagate_equaltime_greens!(Gup, fermion_greens_calc_up, Bup, partially_wrapped = true)
+        jdqmcf.propagate_equaltime_greens!(Gdn, fermion_greens_calc_dn, Bdn, partially_wrapped = true)
 
         # Get the HS fields associated with the current imaginary time-slice.
         s_l = @view s[:,l]
 
-        # Perform local updates HS fields associated with the current imaginary time slice.
+        # Perform local updates to the HS fields associated with the current imaginary time slice.
         (logdetGup, sgndetGup, logdetGdn, sgndetGdn, acceptance_rate_l) = _local_update!(
             Gup, logdetGup, sgndetGup, Bup[l], Gdn, logdetGdn, sgndetGdn, Bdn[l],
             s_l, μ, α, Δτ, rng, perm, u, v
@@ -363,19 +360,14 @@ function local_update!(
         # Record the acceptance rate
         acceptance_rate += acceptance_rate_l / Lτ
 
-        # If using symmetric propagator definition (symmetric = true), then apply
-        # the transformation G̃ ==> G = exp{-Δτ⋅K/2}⋅G̃⋅exp{+Δτ⋅K/2}.
-        # If asymmetric propagator definition is used (symmetric = false),
-        # then this does nothing.
-        jdqmcf.partially_wrap_greens_forward!(Gup, Bup[l], A)
-        jdqmcf.partially_wrap_greens_forward!(Gdn, Bdn[l], A)
-
         # Periodically re-calculate the Green's function matrix for numerical stability.
+        # Using partially_wrapped = true here as well, G remains partially wrapped during the sweep,
+        # and is the regular equal-time Green's function matrix again once the sweep is complete.
         logdetGup, sgndetGup, δGup, δθup = jdqmcf.stabilize_equaltime_greens!(
-            Gup, logdetGup, sgndetGup, fermion_greens_calc_up, Bup, update_B̄ = true
+            Gup, logdetGup, sgndetGup, fermion_greens_calc_up, Bup, update_B̄ = true, partially_wrapped = true
         )
         logdetGdn, sgndetGdn, δGdn, δθdn = jdqmcf.stabilize_equaltime_greens!(
-            Gdn, logdetGdn, sgndetGdn, fermion_greens_calc_dn, Bdn, update_B̄ = true
+            Gdn, logdetGdn, sgndetGdn, fermion_greens_calc_dn, Bdn, update_B̄ = true, partially_wrapped = true
         )
 
         # Record largest numerical error corrected by numerical stabilization.
@@ -416,7 +408,7 @@ function _local_update!(
         # Calculate the acceptance probability based on the Metropolis accept/reject criteria.
         P = min(1.0, abs(Rup * Rdn))
 
-        # Randomly Accept or reject the proposed update with the specified probability.
+        # Randomly accept or reject the proposed update with the specified probability.
         if rand(rng) < P
 
             # Increment the accepted update counter.
@@ -554,7 +546,7 @@ function make_correlation_measurements!(
     # d-wave correlation phases.
     dwave_phases = (+1, +1, -1, -1)
 
-    # Iterate over all pairs of nearest-neigbbor bonds.
+    # Iterate over all pairs of nearest-neighbor bonds.
     for i in eachindex(bonds)
         for j in eachindex(bonds)
             # Measure pair correlation associated with bond pair.
@@ -660,7 +652,7 @@ function run_simulation!(
     acceptance_rate /= (N_burnin + N_bins * N_binsize * N_sweeps)
 
     println()
-    println("Simuilation Complete.")
+    println("Simulation Complete.")
     println()
 
     # Get simulation runtime
@@ -734,7 +726,7 @@ function correlation_stats(
 
     # Iterate over correlation functions.
     for n in CartesianIndices(S_avg)
-        # Use the jackknife method to calculage average and error.
+        # Use the jackknife method to calculate average and error.
         vals = @view S[:,n]
         S_avg[n], S_std[n] = jdqmcm.jackknife(
             /, vals, avg_sign,
@@ -784,7 +776,7 @@ S_spinz_avg, S_spinz_std = correlation_stats(S_spinz, avg_sign)
 println("Antiferromagentic Spin Susceptibility, chi_afm = ", χafm_avg, " +/- ", χafm_std)
 
 # Fourier transform the binned Cρ(r,τ) position space density correlation
-# data to get the time-dispaced charge structure factor Sρ(q,τ) in
+# data to get the time-displaced charge structure factor Sρ(q,τ) in
 # momentum space.
 S_density = copy(C_density)
 jdqmcm.fourier_transform!(S_density, 1, 1, (1,4), unit_cell, lattice)
@@ -814,7 +806,7 @@ P_loc_swave = susceptibility(S_loc_swave, Δτ)
 # Calculate the average local s-wave pair susceptibility for all scattering momentum q.
 P_loc_swave_avg, P_loc_swave_std = correlation_stats(P_loc_swave, avg_sign)
 
-# Report the local s-wave pair suspcetibility.
+# Report the local s-wave pair susceptibility.
 Ps_avg = real(P_loc_swave_avg[1,1])
 Ps_std = P_loc_swave_std[1,1]
 println("Local s-wave pair susceptibility, P_s = ", Ps_avg, " +/- ", Ps_std)
@@ -831,7 +823,7 @@ P_ext_swave = susceptibility(S_ext_swave, Δτ)
 # Calculate the average extended s-wave pair susceptibility for all scattering momentum q.
 P_ext_swave_avg, P_ext_swave_std = correlation_stats(P_ext_swave, avg_sign)
 
-# Report the local s-wave pair suspcetibility.
+# Report the extended s-wave pair susceptibility.
 Pexts_avg = real(P_ext_swave_avg[1,1])
 Pexts_std = P_ext_swave_std[1,1]
 println("Extended s-wave pair susceptibility, P_ext-s = ", Pexts_avg, " +/- ", Pexts_std)
