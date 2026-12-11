@@ -692,11 +692,12 @@ end
     # test that sweeps with partially_wrapped = true match sweeps that call partially_wrap_greens_reverse!
     # and partially_wrap_greens_forward! explicitly, for all propagator types, including local updates
     # and propagators whose hopping matrix varies with imaginary time
-    function build_wrap_test_propagators(kind, sym)
+    # the element type of the exponentiated on-site energies is set by TV, so complex propagators can also be built
+    function build_wrap_test_propagators(kind, sym, TV = Float64)
         B_wt = AbstractPropagator[]
         for l in 1:Lτ
             s_l = 1 + 0.1*sin(l) # scale hopping by time slice
-            expnΔτV_l = exp.(-Δτ*(V .+ 0.2 .* sin.(l .+ (1:N))))
+            expnΔτV_l = TV.(exp.(-Δτ*(V .+ 0.2 .* sin.(l .+ (1:N)))))
             if kind == :exact && sym
                 push!(B_wt, SymExactPropagator(expnΔτV_l, exp(-Δτ/2*s_l*K), exp(+Δτ/2*s_l*K)))
             elseif kind == :exact
@@ -804,4 +805,135 @@ end
         @test δG_view < 1e-8
     end
     @test G_view ≈ G_view_start
+
+    # test that a real output matrix is rejected when the propagator is complex
+    B_cmplx = AsymExactPropagator(complex.(expnΔτV), expmΔτK, exppΔτK)
+    @test_throws AssertionError mul!(similar(G), B_cmplx, G, M = similar(G))
+    @test_throws AssertionError mul!(similar(G), G, B_cmplx, M = similar(G))
+    @test_throws AssertionError mul!(similar(G), B_sym_exact, complex.(G), M = similar(G))
+    @test_throws AssertionError lmul!(B_cmplx, copy(G), M = similar(G))
+    @test_throws AssertionError rmul!(copy(G), B_cmplx, M = similar(G))
+    @test_throws AssertionError ldiv!(B_cmplx, copy(G), M = similar(G))
+    @test_throws AssertionError rdiv!(copy(G), B_cmplx, M = similar(G))
+
+    # The functions below measure memory allocations behind a function barrier, so that only allocations made by the
+    # routines being tested are counted. Each routine is called once before measuring, so compilation is not counted.
+
+    # allocations made by each of the propagator multiplication routines, given a workspace matrix M
+    function propagator_allocations(B, A, C, M)
+        mul!(A, B, C, M = M); mul!(A, C, B, M = M)
+        lmul!(B, A, M = M); rmul!(A, B, M = M)
+        ldiv!(B, A, M = M); ldiv!(A, B, C, M = M)
+        rdiv!(A, B, M = M); rdiv!(A, C, B, M = M)
+        partially_wrap_greens_forward!(A, B, M); partially_wrap_greens_reverse!(A, B, M)
+        return (
+            mul_BC = (@allocated mul!(A, B, C, M = M)),
+            mul_CB = (@allocated mul!(A, C, B, M = M)),
+            lmul = (@allocated lmul!(B, A, M = M)),
+            rmul = (@allocated rmul!(A, B, M = M)),
+            ldiv = (@allocated ldiv!(B, A, M = M)),
+            ldiv_BC = (@allocated ldiv!(A, B, C, M = M)),
+            rdiv = (@allocated rdiv!(A, B, M = M)),
+            rdiv_CB = (@allocated rdiv!(A, C, B, M = M)),
+            wrap_forward = (@allocated partially_wrap_greens_forward!(A, B, M)),
+            wrap_reverse = (@allocated partially_wrap_greens_reverse!(A, B, M))
+        )
+    end
+
+    # total allocations made by each equal-time Green's function routine over one sweep through imaginary time,
+    # where a local update is performed on every time slice
+    function equaltime_sweep_allocations!(G, logdetG, sgndetG, u, v, fgc, B, partially_wrapped)
+        a = (propagate = 0, det_ratio = 0, local_update = 0, stabilize = 0)
+        for l in fgc
+            a_propagate = @allocated propagate_equaltime_greens!(G, fgc, B, partially_wrapped = partially_wrapped)
+            i = mod1(l, size(G, 1))
+            a_det_ratio = @allocated local_update_det_ratio(G, B[l], 0.1, i, Δτ)
+            R, Δ = local_update_det_ratio(G, 0.1, i, Δτ)
+            a_det_ratio += @allocated local_update_det_ratio(G, 0.1, i, Δτ)
+            a_local_update = @allocated (logdetG, sgndetG) = local_update_greens!(G, logdetG, sgndetG, B[l], R, Δ, i, u, v)
+            a_stabilize = @allocated (logdetG, sgndetG, δG, δθ) = stabilize_equaltime_greens!(
+                G, logdetG, sgndetG, fgc, B, partially_wrapped = partially_wrapped
+            )
+            a = (
+                propagate = a.propagate + a_propagate, det_ratio = a.det_ratio + a_det_ratio,
+                local_update = a.local_update + a_local_update, stabilize = a.stabilize + a_stabilize
+            )
+        end
+        return a, logdetG, sgndetG
+    end
+
+    # total allocations made by each unequal-time Green's function routine over one sweep through imaginary time
+    function unequaltime_sweep_allocations!(Gτ0, G0τ, Gττ, G00, logdetG, sgndetG, fgc, B, with_G00)
+        a = (initialize = (@allocated initialize_unequaltime_greens!(Gτ0, G0τ, Gττ, G00)), propagate = 0, stabilize = 0)
+        for l in fgc
+            a_propagate = @allocated propagate_unequaltime_greens!(Gτ0, G0τ, Gττ, fgc, B)
+            if with_G00
+                a_stabilize = @allocated (logdetG, sgndetG, δG, δθ) = stabilize_unequaltime_greens!(
+                    Gτ0, G0τ, Gττ, G00, logdetG, sgndetG, fgc, B
+                )
+            else
+                a_stabilize = @allocated (logdetG, sgndetG, δG, δθ) = stabilize_unequaltime_greens!(
+                    Gτ0, G0τ, Gττ, logdetG, sgndetG, fgc, B
+                )
+            end
+            a = (initialize = a.initialize, propagate = a.propagate + a_propagate, stabilize = a.stabilize + a_stabilize)
+        end
+        return a, logdetG, sgndetG
+    end
+
+    @testset "no allocations: $kind, symmetric = $sym, TV = $TV" for kind in (:exact, :chkbrd, :mixed), sym in (true, false), TV in (Float64, ComplexF64)
+
+        B_na = build_wrap_test_propagators(kind, sym, TV)
+        H = eltype(B_na[1])
+
+        # propagator multiplication routines, for both real and complex matrices when the propagator is real
+        for Tm in unique((H, complex(H)))
+            A_na, C_na, M_na = Matrix{Tm}(I, N, N), Tm.(G), zeros(Tm, N, N)
+            a = propagator_allocations(B_na[1], A_na, C_na, M_na)
+            @test a == map(zero, a)
+        end
+
+        # equal-time Green's function routines, iterating over imaginary time with and without partial wrapping,
+        # with n_stab both smaller and larger than Lτ
+        @testset "equal-time, n_stab = $n_stab_na, partially_wrapped = $pw" for n_stab_na in (4, Lτ+3), pw in (false, true)
+            fgc_na = FermionGreensCalculator(B_na, β, Δτ, n_stab_na)
+            G_na = zeros(H, N, N)
+            u_na, v_na = zeros(H, N), zeros(H, N)
+            logdetG_na, sgndetG_na = calculate_equaltime_greens!(G_na, fgc_na)
+            @test (@allocated calculate_equaltime_greens!(G_na, fgc_na)) == 0
+            # two sweeps to compile, then measure a forward and a reverse sweep
+            for sweep in 1:4
+                a, logdetG_na, sgndetG_na = equaltime_sweep_allocations!(
+                    G_na, logdetG_na, sgndetG_na, u_na, v_na, fgc_na, B_na, pw
+                )
+                if sweep > 2
+                    @test a == map(zero, a)
+                end
+            end
+            # recalculating the Green's function from scratch
+            calculate_equaltime_greens!(G_na, fgc_na, B_na)
+            @test (@allocated calculate_equaltime_greens!(G_na, fgc_na, B_na)) == 0
+            # copying a FermionGreensCalculator
+            fgc_na′ = FermionGreensCalculator(fgc_na)
+            copyto!(fgc_na′, fgc_na)
+            @test (@allocated copyto!(fgc_na′, fgc_na)) == 0
+        end
+
+        # unequal-time Green's function routines, with and without G(0,0) being updated
+        @testset "unequal-time, with G00 = $with_G00" for with_G00 in (false, true)
+            fgc_na = FermionGreensCalculator(B_na, β, Δτ, 4)
+            G00_na = zeros(H, N, N)
+            logdetG_na, sgndetG_na = calculate_equaltime_greens!(G00_na, fgc_na)
+            Gτ0_na, G0τ_na, Gττ_na = similar(G00_na), similar(G00_na), similar(G00_na)
+            for sweep in 1:4
+                initialize_unequaltime_greens!(Gτ0_na, G0τ_na, Gττ_na, G00_na)
+                a, logdetG_na, sgndetG_na = unequaltime_sweep_allocations!(
+                    Gτ0_na, G0τ_na, Gττ_na, G00_na, logdetG_na, sgndetG_na, fgc_na, B_na, with_G00
+                )
+                if sweep > 2
+                    @test a == map(zero, a)
+                end
+            end
+        end
+    end
 end

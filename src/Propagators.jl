@@ -334,6 +334,15 @@ Return the effective matrix element type of the propagator `B`.
 eltype(::AbstractPropagator{T,E}) where {T,E} = T <: AbstractFloat ? E : T
 
 
+# Check that the element type of the output matrix `A` can hold the result of a product involving the factors `B` and `C`,
+# i.e. that `A` is complex unless every factor is real. Comparisons are made against the global constant `ComplexFloat`
+# rather than writing `Complex{<:AbstractFloat}` inline, as the latter constructs a `UnionAll` type at runtime,
+# which allocates memory on each call.
+const ComplexFloat = Complex{<:AbstractFloat}
+_valid_output_eltype(A, B) = eltype(A) <: ComplexFloat || eltype(B) <: AbstractFloat
+_valid_output_eltype(A, B, C) = eltype(A) <: ComplexFloat || (eltype(B) <: AbstractFloat && eltype(C) <: AbstractFloat)
+
+
 @doc raw"""
     mul!(
         A::AbstractVecOrMat, B::AbstractPropagator, C::AbstractVecOrMat;
@@ -349,7 +358,7 @@ function mul!(
     M::AbstractVecOrMat = similar(A)
 )
 
-    @assert eltype(A) <: Complex{<:AbstractFloat} || Union{eltype(B), eltype(C)} <: AbstractFloat
+    @assert _valid_output_eltype(A, B, C)
     _mul!(A, B, C, M = M)
 
     return nothing
@@ -370,7 +379,7 @@ function mul!(
     M::AbstractVecOrMat = similar(A)
 )
 
-    @assert eltype(A) <: Complex{<:AbstractFloat} || Union{eltype(B), eltype(C)} <: AbstractFloat
+    @assert _valid_output_eltype(A, B, C)
     _mul!(A, C, B, M = M)
 
     return nothing
@@ -523,7 +532,7 @@ function lmul!(
     M::AbstractVecOrMat = similar(A)
 )
 
-    @assert eltype(A) <: Complex{<:AbstractFloat} || eltype(B) <: AbstractFloat
+    @assert _valid_output_eltype(A, B)
     _lmul!(B, A, M = M)
 
     return nothing
@@ -627,7 +636,7 @@ function rmul!(
     M::AbstractVecOrMat = similar(A)
 )
 
-    @assert eltype(A) <: Complex{<:AbstractFloat} || eltype(B) <: AbstractFloat
+    @assert _valid_output_eltype(A, B)
     _rmul!(A, B, M = M)
 
     return nothing
@@ -730,7 +739,7 @@ function ldiv!(
     M::AbstractVecOrMat = similar(A)
 )
 
-    @assert eltype(A) <: Complex{<:AbstractFloat} || eltype(B) <: AbstractFloat
+    @assert _valid_output_eltype(A, B)
     copyto!(A, C)
     ldiv!(B, A, M = M)
 
@@ -752,7 +761,7 @@ function ldiv!(
     M::AbstractVecOrMat = similar(A)
 )
 
-    @assert eltype(A) <: Complex{<:AbstractFloat} || eltype(B) <: AbstractFloat
+    @assert _valid_output_eltype(A, B)
     _ldiv!(B, A, M = M)
 
     return nothing
@@ -858,7 +867,7 @@ function rdiv!(
     M::AbstractVecOrMat = similar(A)
 )
 
-    @assert eltype(A) <: Complex{<:AbstractFloat} || eltype(B) <: AbstractFloat
+    @assert _valid_output_eltype(A, B)
     copyto!(A, C)
     rdiv!(A, B, M = M)
 end
@@ -878,7 +887,7 @@ function rdiv!(
     M::AbstractVecOrMat = similar(A)
 )
 
-    @assert eltype(A) <: Complex{<:AbstractFloat} || eltype(B) <: AbstractFloat
+    @assert _valid_output_eltype(A, B)
     _rdiv!(A, B, M = M)
 
     return nothing
